@@ -12,8 +12,11 @@ Requires PHP 8.2 or later with the `curl` and `json` extensions. Tested on PHP 8
 ## Install
 
 ```bash
-composer require liddie/liddie-php
+composer config repositories.liddie vcs https://github.com/Liddie-dot-io/liddie-php
+composer require liddie/liddie-php:dev-main
 ```
+
+The package is `liddie/liddie-php`. It is not on Packagist yet.
 
 ## Quickstart
 

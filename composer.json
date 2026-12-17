@@ -24,12 +24,12 @@
     "authors": [
         {
             "name": "Liddie",
-            "email": "support@liddie.io",
+            "email": "office@liddie.io",
             "homepage": "https://liddie.io"
         }
     ],
     "support": {
-        "email": "support@liddie.io",
+        "email": "office@liddie.io",
         "docs": "https://docs.liddie.io"
     },
     "require": {

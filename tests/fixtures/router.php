@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 // Router for PHP's built-in server, used by CurlTransportTest.
-$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+$uri = $_SERVER['REQUEST_URI'] ?? '/';
+$path = parse_url(\is_string($uri) ? $uri : '/', PHP_URL_PATH);
 
 switch ($path) {
     case '/echo':

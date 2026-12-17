@@ -7,7 +7,7 @@ Accept crypto payments in PHP with the [Liddie](https://liddie.io) payment API. 
 - A safe fulfilment helper: never ships an order on the webhook alone, and never ships an underpaid one.
 - Sandbox support, so you can simulate deposits without real funds.
 
-Requires PHP 8.1 or later.
+Requires PHP 8.2 or later with the `curl` and `json` extensions. Tested on PHP 8.2 to 8.6.
 
 ## Install
 
@@ -53,8 +53,10 @@ $payment = $liddie->getPayment($verified->payload['paymentId']);
 switch (Fulfillment::decide($verified->payload, $payment)) {
     case Fulfillment::FULFIL:    /* settled and fully paid: ship the order */ break;
     case Fulfillment::UNDERPAID: /* money received but short: do not ship */ break;
-    case Fulfillment::FAILED:    /* expired or cancelled */ break;
-    default:                     /* not final yet: wait for the next delivery */
+    case Fulfillment::REVIEW:    /* repeat or wrong-currency deposit: credit it, have a person decide */ break;
+    case Fulfillment::EXPIRED:   /* expired before it was fully paid; not final, a late deposit can still settle it */ break;
+    case Fulfillment::CANCELLED: /* cancelled */ break;
+    default:                     /* Fulfillment::PENDING: not final yet, wait for the next delivery */
 }
 ```
 
@@ -64,7 +66,15 @@ switch (Fulfillment::decide($verified->payload, $payment)) {
 | Laravel | `$request->getContent()` | `$request->headers->all()` |
 | Symfony | `$request->getContent()` | `$request->headers->all()` |
 
-Deduplicate on `$verified->deliveryId`, because retries and replays reuse it. Answer `2xx` only once your work is stored; any other answer makes Liddie retry. Exclude the webhook route from CSRF protection (Laravel: `VerifyCsrfToken::$except`).
+Deduplicate on `$verified->dedupeKey`: it is built from signed fields (payment id, event and amount received), so a replay cannot dodge it, while `$verified->deliveryId` is an unsigned header. Answer `2xx` only once your work is stored; any other answer makes Liddie retry.
+
+Match orders by the `paymentId` you stored when you created the payment, not by `merchantOrderId`: a second deposit to a settled address creates a child payment that inherits the parent's `merchantOrderId` and metadata, and the helper sends it to `review`.
+
+`fulfil` can come from more than one delivery of the same payment (a late `payment.confirming` retried after `payment.finished`, for example), so ship on the transition to paid, once per order: `UPDATE orders SET status = 'paid' WHERE id = ? AND status <> 'paid'` and act only when a row changed. When `payment.finished` arrives and the helper still says `pending`, answer non-2xx so Liddie retries: that event is sent once.
+
+The helpers verify the merchant **webhook** (`x-liddie-sig`). The per-payment IPN callback (`ipnCallbackUrl`) uses a different signature scheme and is not verified by this library; point it elsewhere or leave it unset.
+
+Exclude the webhook route from CSRF protection (Laravel 11+: `$middleware->validateCsrfTokens(except: ['webhooks/liddie'])` in `bootstrap/app.php`; older versions: `VerifyCsrfToken::$except`).
 
 ## Examples
 
@@ -89,9 +99,11 @@ LIDDIE_API_KEY=lid_test_... php examples/sandbox_flow.php
 | `cancelPayment($id)` | `POST /api/v1/payments/:id/cancel` | `payments:cancel` |
 | `simulatePayment($id, $scenario)` | `POST /api/v1/sandbox/payments/:id/simulate` (sandbox only) | `payments:create` |
 
-Errors are thrown as `Liddie\LiddieException`, with `$status` (HTTP), `$errorCode` (when the API sends one) and the message. The client retries `429`, `502`, `503` and network errors on reads and on payment creation (which is idempotent), with backoff. It uses HTTPS only, verifies TLS, never follows redirects (so your key is only ever sent to Liddie), and hides the key from `var_dump()` and `print_r()`.
+Errors are thrown as `Liddie\LiddieException`, with `$status` (HTTP), `$errorCode` (when the API sends one) and the message. The client retries `429`, `502`, `503`, `504` and network errors on reads and on payment creation (which is idempotent), with backoff. Amounts are checked before any request: at most 12 integer digits, 8 decimals and 15 significant digits, so a float with arithmetic noise such as `0.1 + 0.2` is refused instead of silently rounded; round prices to cents first. It uses HTTPS only, verifies TLS, never follows redirects (so your key is only ever sent to Liddie), and keeps the key out of `var_dump()`, `print_r()`, `var_export()`, stack traces and `serialize()`.
 
 Withdrawals, mass payouts and API key management are deliberately not available with an API key; they live in the dashboard, behind two-factor authentication.
+
+Sandbox scenarios for `simulatePayment`: `paid`, `partial`, `underpaid`, `overpaid`, `expire`, `cancel`, `wrong_currency`, `repeat_deposit`, `aml_flag`.
 
 ## Environments
 
@@ -104,7 +116,7 @@ Withdrawals, mass payouts and API key management are deliberately not available 
 
 ```bash
 composer install
-composer test
+composer check   # PHPStan (level max) and PHPUnit
 ```
 
 ## Documentation

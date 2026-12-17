@@ -22,7 +22,7 @@ final class LiddieClientTest extends TestCase
     public function testShouldRefuseAKeyOfTheOtherEnvironment(): void
     {
         $this->expectException(LiddieException::class);
-        new LiddieClient('lid_live_x', 'sandbox', transport: new FakeTransport());
+        new LiddieClient('lid_live_0123456789abcdef', 'sandbox', transport: new FakeTransport());
     }
 
     public function testShouldRefuseATestKeyInProductionAndAnUnknownEnvironment(): void
@@ -50,6 +50,14 @@ final class LiddieClientTest extends TestCase
         ob_start();
         var_dump($client);
         self::assertStringNotContainsString(self::KEY, (string) ob_get_clean());
+        self::assertStringNotContainsString(self::KEY, var_export($client, true));
+        self::assertStringNotContainsString(self::KEY, print_r((array) $client, true));
+        try {
+            serialize($client);
+            self::fail('serialized the client');
+        } catch (\LogicException $e) {
+            self::assertStringNotContainsString(self::KEY, $e->getMessage());
+        }
         try {
             new LiddieClient('lid_live_supersecret');
         } catch (LiddieException $e) {
@@ -74,7 +82,7 @@ final class LiddieClientTest extends TestCase
     public function testShouldUseProductionOriginsWithALiveKey(): void
     {
         $transport = new FakeTransport([201, ['paymentId' => self::PAYMENT_ID, 'invoiceUrl' => '/i/abc123']]);
-        $payment = (new LiddieClient('lid_live_x', 'production', transport: $transport))->createPayment(10);
+        $payment = (new LiddieClient('lid_live_0123456789abcdef', 'production', transport: $transport))->createPayment(10);
         self::assertSame('https://api.liddie.io/api/v1/payments', $transport->requests[0]['url']);
         self::assertSame('https://dash.liddie.io/i/abc123', $payment['checkoutUrl']);
     }
@@ -98,7 +106,7 @@ final class LiddieClientTest extends TestCase
     public function testShouldRejectInvalidAmountsBeforeAnyRequest(): void
     {
         $transport = new FakeTransport();
-        foreach ([0, -1, 0.0, NAN, INF, 'abc', '', '1e3', '-5', ' 5', '5 '] as $amount) {
+        foreach ([0, -1, 0.0, NAN, INF, 'abc', '', '1e3', '-5', ' 5', '5 ', "5\n", '0x10', '1.123456789', true, false, null, [], 1_000_000_000_000, '1000000000000', '99999999999.99999999', '123456789012.12345678', 49.123456789, 1e-7, 1e21, -0.0, 0.1 + 0.2] as $amount) {
             try {
                 self::client($transport)->createPayment($amount);
                 self::fail('accepted ' . var_export($amount, true));
@@ -109,9 +117,38 @@ final class LiddieClientTest extends TestCase
         self::assertSame([], $transport->requests);
     }
 
+    public function testShouldAcceptFloatsWhoseShortestDecimalIsWithinTheLimits(): void
+    {
+        $transport = new FakeTransport([201, []], [201, []], [201, []]);
+        foreach ([49.9, 0.3, 123456789012.123] as $amount) {
+            self::client($transport)->createPayment($amount);
+        }
+        self::assertSame([49.9, 0.3, 123456789012.123], array_map(static fn (int $i): mixed => $transport->jsonBody($i)['amount'], [0, 1, 2]));
+    }
+
+    public function testShouldRefuseATimeoutOrRetryCountThatWouldDisableASafeguard(): void
+    {
+        foreach ([[0.0, 2], [INF, 2], [NAN, 2], [15.0, -1], [15.0, 11]] as [$timeout, $retries]) {
+            try {
+                new LiddieClient(self::KEY, 'sandbox', $timeout, $retries, new FakeTransport());
+                self::fail('accepted ' . var_export([$timeout, $retries], true));
+            } catch (LiddieException) {
+                self::addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testShouldRefuseToCloneTheClient(): void
+    {
+        $this->expectException(\LogicException::class);
+        $client = self::client(new FakeTransport());
+        $copy = clone $client;
+        unset($copy);
+    }
+
     public function testShouldRejectBadIdempotencyKeysAndUnknownOptions(): void
     {
-        foreach ([['idempotency_key' => 'has space'], ['amoutn' => 1]] as $options) {
+        foreach ([['idempotency_key' => 'has space'], ['idempotency_key' => "order-1\n"], ['amoutn' => 1]] as $options) {
             try {
                 self::client(new FakeTransport())->createPayment(1, $options);
                 self::fail('accepted ' . json_encode($options));

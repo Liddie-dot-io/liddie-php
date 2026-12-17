@@ -15,22 +15,26 @@ final class VerifiedWebhook
     private function __construct(
         public readonly bool $ok,
         public readonly string $reason,
+        /** Event name, from the signed body. */
         public readonly string $event,
+        /** The x-liddie-delivery-id header. It is NOT covered by the signature. */
         public readonly string $deliveryId,
+        /** Deduplication key built only from signed fields (paymentId, event, amountPaid). Dedupe on this. */
+        public readonly string $dedupeKey,
         public readonly array $payload,
     ) {
     }
 
     public static function rejected(string $reason): self
     {
-        return new self(false, $reason, '', '', []);
+        return new self(false, $reason, '', '', '', []);
     }
 
     /**
      * @param array<string, mixed> $payload
      */
-    public static function accepted(string $event, string $deliveryId, array $payload): self
+    public static function accepted(string $event, string $deliveryId, string $dedupeKey, array $payload): self
     {
-        return new self(true, '', $event, $deliveryId, $payload);
+        return new self(true, '', $event, $deliveryId, $dedupeKey, $payload);
     }
 }

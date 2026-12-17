@@ -16,6 +16,12 @@ require __DIR__ . '/../vendor/autoload.php';
 use Liddie\LiddieClient;
 use Liddie\LiddieException;
 
+/** API fields are JSON values; print scalars and leave anything else blank. */
+function show(mixed $value): string
+{
+    return \is_scalar($value) ? (string) $value : '';
+}
+
 $liddie = new LiddieClient((string) getenv('LIDDIE_API_KEY'), getenv('LIDDIE_ENV') ?: 'sandbox');
 $orderId = 'order-' . time();
 
@@ -24,7 +30,7 @@ try {
         'currency' => 'USDT_TRC20',               // omit to let the payer pick a coin on the checkout
         'merchant_order_id' => $orderId,
         'metadata' => ['orderId' => $orderId, 'plan' => 'pro-monthly'],
-        'invoice_callback_url' => 'https://shop.example.com/thank-you',
+        'invoice_callback_url' => 'https://example.com/thank-you',
         'expires_in' => 3600,
         'idempotency_key' => $orderId,            // a retry with the same order never creates a second invoice
     ]);
@@ -34,8 +40,8 @@ try {
 }
 
 echo "Payment created\n";
-printf("  id:           %s\n", $payment['paymentId']);
-printf("  status:       %s\n", $payment['status']);
-printf("  pay exactly:  %s %s\n", $payment['amount'] ?? '', $payment['currency'] ?? '');
-printf("  to address:   %s\n", $payment['depositAddress'] ?? '');
-printf("  checkout:     %s\n", $payment['checkoutUrl'] ?? '');
+printf("  id:           %s\n", show($payment['paymentId'] ?? null));
+printf("  status:       %s\n", show($payment['status'] ?? null));
+printf("  pay exactly:  %s %s\n", show($payment['amount'] ?? null), show($payment['currency'] ?? null));
+printf("  to address:   %s\n", show($payment['depositAddress'] ?? null));
+printf("  checkout:     %s\n", show($payment['checkoutUrl'] ?? null));

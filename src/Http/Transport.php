@@ -14,5 +14,5 @@ interface Transport
      * @return array{0: int, 1: string} HTTP status and raw response body.
      * @throws TransportException On a network failure or timeout.
      */
-    public function send(string $method, string $url, array $headers, ?string $body, float $timeoutSeconds): array;
+    public function send(string $method, string $url, #[\SensitiveParameter] array $headers, ?string $body, float $timeoutSeconds): array;
 }

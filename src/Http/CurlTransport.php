@@ -19,8 +19,11 @@ final class CurlTransport implements Transport
         }
     }
 
-    public function send(string $method, string $url, array $headers, ?string $body, float $timeoutSeconds): array
+    public function send(string $method, string $url, #[\SensitiveParameter] array $headers, ?string $body, float $timeoutSeconds): array
     {
+        if ($method === '' || $url === '') {
+            throw new TransportException('Method and URL are required');
+        }
         $handle = curl_init();
         if ($handle === false) {
             throw new TransportException('Could not initialise cURL');

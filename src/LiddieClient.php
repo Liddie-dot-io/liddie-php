@@ -7,6 +7,7 @@ namespace Liddie;
 use Liddie\Http\CurlTransport;
 use Liddie\Http\Transport;
 use Liddie\Http\TransportException;
+use Liddie\Internal\Json;
 
 /**
  * Minimal client for the Liddie merchant API.
@@ -27,7 +28,10 @@ final class LiddieClient
     /** Statuses after which the payment has been settled to the merchant balance. */
     public const SETTLED_STATUSES = ['SWEPT', 'FINISHED'];
 
-    /** Terminal statuses without a settlement. */
+    /**
+     * Statuses without a settlement. EXPIRED is not final: a late deposit to the same
+     * address can still be detected and settled.
+     */
     public const FAILED_STATUSES = ['EXPIRED', 'CANCELLED', 'FAILED'];
 
     private const RETRYABLE_STATUS = [429, 502, 503, 504];
@@ -46,7 +50,20 @@ final class LiddieClient
         'expires_in' => 'expiresIn',
     ];
 
-    private readonly string $apiKey;
+    private const AMOUNT_PATTERN = '/^\d{1,12}(\.\d{1,8})?$/D';
+    private const MAX_FIAT_AMOUNT = 999_999_999_999;
+    /** A JSON number is a double: beyond 15 significant digits it no longer holds the exact decimal. */
+    private const MAX_SIGNIFICANT_DIGITS = 15;
+    private const MAX_RETRIES_LIMIT = 10;
+
+    /**
+     * API keys live outside the instance, so var_export(), (array) casts and
+     * serialize() of a client never contain them.
+     *
+     * @var \WeakMap<self, string>|null
+     */
+    private static ?\WeakMap $apiKeys = null;
+
     /** @var array{apiBase: string, checkoutBase: string, keyPrefix: string} */
     private readonly array $env;
     private readonly string $environment;
@@ -60,7 +77,7 @@ final class LiddieClient
      * @param int $maxRetries Retries on 429/502/503/504 and network errors, for reads and payment creation.
      */
     public function __construct(
-        string $apiKey,
+        #[\SensitiveParameter] string $apiKey,
         string $environment = 'sandbox',
         private readonly float $timeoutSeconds = 15.0,
         int $maxRetries = 2,
@@ -68,18 +85,27 @@ final class LiddieClient
     ) {
         $env = self::ENVIRONMENTS[$environment] ?? null;
         if ($env === null) {
-            throw new LiddieException(sprintf('Unknown environment "%s" (use "sandbox" or "production")', $environment));
+            throw new LiddieException('Unknown environment (use "sandbox" or "production")');
         }
         if (!str_starts_with($apiKey, $env['keyPrefix'])) {
             throw new LiddieException(sprintf('The %s environment needs a secret key starting with %s', $environment, $env['keyPrefix']));
         }
-        if (preg_match('/[\x00-\x1f\x7f]/', $apiKey) === 1) {
-            throw new LiddieException('The API key contains invalid characters');
+        // Secret keys are lid_test_ / lid_live_ followed by base64url characters. A strict
+        // check keeps control characters (which would break or leak through headers) out.
+        if (preg_match('/^[A-Za-z0-9_-]{8,256}$/D', substr($apiKey, \strlen($env['keyPrefix']))) !== 1) {
+            throw new LiddieException('The API key is malformed (check for spaces or hidden characters)');
         }
-        $this->apiKey = $apiKey;
+        if (!is_finite($timeoutSeconds) || $timeoutSeconds <= 0) {
+            throw new LiddieException('timeoutSeconds must be a positive, finite number of seconds');
+        }
+        if ($maxRetries < 0 || $maxRetries > self::MAX_RETRIES_LIMIT) {
+            throw new LiddieException(sprintf('maxRetries must be an integer from 0 to %d', self::MAX_RETRIES_LIMIT));
+        }
+        self::$apiKeys ??= new \WeakMap();
+        self::$apiKeys[$this] = $apiKey;
         $this->env = $env;
         $this->environment = $environment;
-        $this->maxRetries = max(0, $maxRetries);
+        $this->maxRetries = $maxRetries;
         $this->transport = $transport ?? new CurlTransport();
     }
 
@@ -89,6 +115,17 @@ final class LiddieClient
         return ['environment' => $this->environment, 'apiKey' => '<redacted>'];
     }
 
+    public function __clone()
+    {
+        throw new \LogicException('A LiddieClient cannot be cloned; create a new one from your configuration');
+    }
+
+    /** @return array<string, mixed> */
+    public function __serialize(): array
+    {
+        throw new \LogicException('A LiddieClient cannot be serialized; create a new one from your configuration');
+    }
+
     /**
      * Create a payment. `$amount` is a FIAT amount in your display currency (USD or EUR).
      *
@@ -96,15 +133,16 @@ final class LiddieClient
      * `idempotency_key` so a retry after a crash never creates a second invoice. The
      * result has an extra `checkoutUrl` field with the full hosted checkout link.
      *
-     * @param int|float|string $amount
+     * @param mixed $amount Fiat amount: an int, a float, or a plain decimal string such as "49.90"
+     *     (up to 12 integer digits and 8 decimals).
      * @param array<string, mixed> $options currency, fiat_currency, merchant_order_id, customer_id, extra_id,
      *     metadata, invoice_callback_url, invoice_cancel_url, ipn_callback_url, expires_in, idempotency_key
      * @return array<string, mixed>
      */
-    public function createPayment(int|float|string $amount, array $options = []): array
+    public function createPayment(mixed $amount, array $options = []): array
     {
         $idempotencyKey = $options['idempotency_key'] ?? bin2hex(random_bytes(16));
-        if (!\is_string($idempotencyKey) || preg_match('/^[\x21-\x7e]{1,255}$/', $idempotencyKey) !== 1) {
+        if (!\is_string($idempotencyKey) || preg_match('/^[\x21-\x7e]{1,255}$/D', $idempotencyKey) !== 1) {
             throw new LiddieException('idempotency_key must be 1-255 printable ASCII characters without spaces');
         }
         $unknown = array_diff(array_keys($options), [...array_keys(self::PAYMENT_FIELDS), 'idempotency_key']);
@@ -161,7 +199,8 @@ final class LiddieClient
     /**
      * Sandbox only: simulate a deposit on one of your sandbox payments.
      *
-     * @param string $scenario paid, partial, underpaid, overpaid, expire or cancel
+     * @param string $scenario paid, partial, underpaid, overpaid, expire, cancel, wrong_currency,
+     *     repeat_deposit or aml_flag
      * @param array{amount?: string, confirmations?: 'instant'|'stepped'} $options
      * @return array<string, mixed>
      */
@@ -176,7 +215,7 @@ final class LiddieClient
             ['scenario' => $scenario] + array_intersect_key($options, ['amount' => true, 'confirmations' => true]),
         );
 
-        return \is_array($result['data'] ?? null) ? $result['data'] : $result;
+        return Json::isObject($result['data'] ?? null) ? $result['data'] : $result;
     }
 
     /** Turn the relative invoiceUrl returned by the API into the full hosted checkout link. */
@@ -200,19 +239,55 @@ final class LiddieClient
         return $paymentId;
     }
 
-    private static function fiatAmount(int|float|string $amount): int|float
+    /**
+     * Validate a fiat amount and return it as a JSON number. Numbers are checked through
+     * their shortest decimal form, strings must be plain ASCII decimals, booleans are
+     * refused even outside strict_types, and all are limited to 12 integer digits,
+     * 8 decimals and 15 significant digits, so the amount sent is exactly the amount meant.
+     */
+    private static function fiatAmount(mixed $amount): int|float
     {
-        if (\is_string($amount)) {
-            if (preg_match('/^\d+(\.\d+)?$/D', $amount) !== 1) {
-                throw new LiddieException('amount must be a positive fiat amount');
-            }
-            $amount = str_contains($amount, '.') ? (float) $amount : (int) $amount;
+        $message = 'amount must be a positive fiat amount with at most 8 decimals and 15 significant digits, for example 49.90';
+        $decimal = match (true) {
+            \is_string($amount) => $amount,
+            \is_int($amount) => (string) $amount,
+            \is_float($amount) && is_finite($amount) => self::shortestDecimal($amount),
+            default => throw new LiddieException($message),
+        };
+        if (preg_match(self::AMOUNT_PATTERN, $decimal) !== 1 || self::significantDigits($decimal) > self::MAX_SIGNIFICANT_DIGITS) {
+            throw new LiddieException($message);
         }
-        if (!is_finite((float) $amount) || $amount <= 0) {
-            throw new LiddieException('amount must be a positive fiat amount');
+        $value = str_contains($decimal, '.') ? (float) $decimal : (int) $decimal;
+        if ($value <= 0 || $value > self::MAX_FIAT_AMOUNT) {
+            throw new LiddieException($message);
         }
 
-        return $amount;
+        return $value;
+    }
+
+    /** The shortest decimal that round-trips to the float, without depending on php.ini precision. */
+    private static function shortestDecimal(float $value): string
+    {
+        for ($digits = 1; $digits <= 17; $digits++) {
+            $candidate = sprintf('%.' . $digits . 'G', $value);
+            if ((float) $candidate === $value) {
+                break;
+            }
+        }
+        $candidate = sprintf('%.' . $digits . 'G', $value);
+        if (stripos($candidate, 'E') !== false) {
+            return $candidate; // rejected by the pattern: far too small or too large for a fiat amount
+        }
+
+        return str_contains($candidate, '.') ? rtrim(rtrim($candidate, '0'), '.') : $candidate;
+    }
+
+    /** Significant digits of a plain decimal string ("0012.50" has 3). */
+    private static function significantDigits(string $decimal): int
+    {
+        [$integer, $fraction] = array_pad(explode('.', $decimal, 2), 2, '');
+
+        return \strlen(ltrim($integer . rtrim($fraction, '0'), '0'));
     }
 
     /**
@@ -223,7 +298,7 @@ final class LiddieClient
     private function request(string $method, string $path, array|\stdClass|null $body = null, array $extraHeaders = [], bool $retry = false): array
     {
         $headers = [
-            'Authorization' => 'Bearer ' . $this->apiKey,
+            'Authorization' => 'Bearer ' . (self::$apiKeys[$this] ?? ''),
             'Accept' => 'application/json',
             'User-Agent' => 'liddie-php/0.1.0',
         ] + $extraHeaders;
@@ -247,7 +322,7 @@ final class LiddieClient
             }
             $parsed = self::parseJson($raw, $status);
             if ($status >= 200 && $status < 300) {
-                return \is_array($parsed) ? $parsed : [];
+                return Json::isObject($parsed) ? $parsed : [];
             }
             $lastError = self::toError($status, $parsed);
             if (!\in_array($status, self::RETRYABLE_STATUS, true)) {
@@ -264,7 +339,7 @@ final class LiddieClient
             return [];
         }
         try {
-            return json_decode($raw, true, 64, JSON_THROW_ON_ERROR);
+            return json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
             return ['error' => sprintf('Unexpected non-JSON response (HTTP %d)', $status)];
         }
@@ -277,7 +352,9 @@ final class LiddieClient
         if (\is_array($error)) {
             $code = isset($error['code']) && \is_string($error['code']) ? $error['code'] : null;
 
-            return new LiddieException((string) ($error['message'] ?? 'HTTP ' . $status), $status, $code, $body);
+            $message = isset($error['message']) && \is_string($error['message']) ? $error['message'] : 'HTTP ' . $status;
+
+            return new LiddieException($message, $status, $code, $body);
         }
 
         return new LiddieException(\is_string($error) ? $error : 'HTTP ' . $status, $status, null, $body);

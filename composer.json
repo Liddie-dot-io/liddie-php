@@ -1,0 +1,38 @@
+{
+    "name": "liddie/liddie-php",
+    "description": "Official PHP library for the Liddie crypto payment API. Accept Bitcoin, Ethereum, USDT, USDC and 20+ cryptocurrencies with one API call and a signed webhook.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "liddie", "crypto payments", "cryptocurrency", "payment gateway", "crypto payment gateway",
+        "bitcoin", "ethereum", "usdt", "usdc", "stablecoin", "payments api", "webhooks", "laravel", "symfony", "woocommerce"
+    ],
+    "homepage": "https://docs.liddie.io",
+    "authors": [
+        { "name": "Liddie", "email": "support@liddie.io", "homepage": "https://liddie.io" }
+    ],
+    "support": {
+        "email": "support@liddie.io",
+        "docs": "https://docs.liddie.io"
+    },
+    "require": {
+        "php": ">=8.1",
+        "ext-curl": "*",
+        "ext-json": "*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5"
+    },
+    "autoload": {
+        "psr-4": { "Liddie\\": "src/" }
+    },
+    "autoload-dev": {
+        "psr-4": { "Liddie\\Tests\\": "tests/" }
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
